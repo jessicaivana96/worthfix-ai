@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { estimateDepreciatedValue, type DeviceAge, type DeviceCondition } from '@/lib/device';
+import {
+  estimateDepreciatedValue,
+  isNearEndOfLife,
+  classifyRepairOutlook,
+  type DeviceAge,
+  type DeviceCondition,
+  type RepairOutlook,
+} from '@/lib/device';
 import { connectDb } from '@/lib/db';
 
 async function getAzureDiagnosis(symptom: string, deviceName: string) {
@@ -87,16 +94,58 @@ export async function POST(request: NextRequest) {
   if (lowerSymptom.includes('battery') || lowerDevice.includes('xps')) {
     repairCost = 180;
     depreciatedValue = Math.max(100, Math.round(depreciatedValue * 0.95));
-    recommendation = 'REPLACE';
     problemSummary = 'Likely battery cell degradation with reduced charge retention on an aging device.';
-    reasoning = 'Battery replacement on an older device can be close to the remaining value, so replacement is the stronger financial choice.';
   }
 
   if (lowerSymptom.includes('fan') || lowerSymptom.includes('grinding')) {
     repairCost = 90;
     depreciatedValue = Math.max(110, Math.round(depreciatedValue * 0.98));
     problemSummary = 'Likely cooling fan bearing wear, causing grinding noise and airflow inefficiency.';
-    reasoning = 'A fan issue is usually affordable and typically worth fixing before the device becomes unusable.';
+  }
+
+  if (lowerSymptom.includes('motherboard') || lowerSymptom.includes('no power') || lowerSymptom.includes('wont turn on')) {
+    repairCost = 350;
+    depreciatedValue = Math.max(100, Math.round(depreciatedValue * 0.85));
+    problemSummary = 'Possible motherboard or power delivery failure — typically the most expensive laptop repair.';
+  }
+
+  if (lowerSymptom.includes('liquid') || lowerSymptom.includes('water') || lowerSymptom.includes('spill')) {
+    repairCost = 220;
+    depreciatedValue = Math.max(80, Math.round(depreciatedValue * 0.7));
+    problemSummary = 'Liquid ingress detected. Repair cost and outcome depend heavily on which components were affected.';
+  }
+
+  if (lowerSymptom.includes('gpu') || lowerSymptom.includes('graphics card')) {
+    repairCost = 300;
+    depreciatedValue = Math.max(100, Math.round(depreciatedValue * 0.8));
+    problemSummary = 'Likely discrete GPU failure — repairs are often difficult and expensive on laptops.';
+  }
+
+  // Final verdict: repair outlook + end-of-life status + 50% cost rule
+  const repairOutlook: RepairOutlook = classifyRepairOutlook(lowerSymptom);
+  const nearEndOfLife = isNearEndOfLife(String(deviceName || ''), normalizedAge);
+  const expensiveOutlooks: RepairOutlook[] = ['often_expensive', 'often_difficult', 'usually_costly', 'sometimes_not_worth'];
+
+  if (expensiveOutlooks.includes(repairOutlook)) {
+    recommendation = 'REPLACE';
+    reasoning = `This type of repair (${repairOutlook.replace(/_/g, ' ')}) typically has a poor cost-to-outcome ratio. Replacing the device is the more financially sound choice.`;
+  } else if (repairOutlook === 'depends') {
+    if (nearEndOfLife || repairCost > depreciatedValue * 0.4) {
+      recommendation = 'REPLACE';
+      reasoning = `Liquid damage repair outcomes vary widely. Given the device\'s age and the repair cost estimate ($${repairCost}), replacement is the safer investment.`;
+    } else {
+      recommendation = 'REPAIR';
+      reasoning = `Liquid damage may be recoverable. With a relatively new device and modest repair cost ($${repairCost}), attempting a targeted repair is worth it before committing to replacement.`;
+    }
+  } else if (nearEndOfLife && repairOutlook !== 'usually_yes') {
+    recommendation = 'REPLACE';
+    reasoning = `The device is approaching or past the expected lifespan for its category. With this type of issue, investing in a replacement will deliver better long-term value.`;
+  } else if (repairCost > depreciatedValue * 0.5) {
+    recommendation = 'REPLACE';
+    reasoning = `The estimated repair cost ($${repairCost}) exceeds 50% of the device\'s current market value ($${depreciatedValue}). The widely used 50% rule suggests replacement is the better financial decision.`;
+  } else {
+    recommendation = 'REPAIR';
+    reasoning = `This is a routine repair with a good outlook. At $${repairCost}, the cost is well within the device\'s remaining value of $${depreciatedValue} — repairing is the recommended choice.`;
   }
 
   if (process.env.DATABASE_URL) {
