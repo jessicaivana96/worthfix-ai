@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useState } from 'react';
+import { createWorker } from 'tesseract.js';
+import { estimateDepreciatedValue, extractDeviceLabelFromText } from '@/lib/device';
 
-const starterText = 'My screen is completely black but the keyboard lights up.';
+const starterText = '';
 
 type Verdict = {
   device: string;
@@ -16,8 +18,11 @@ type Verdict = {
 
 export default function Home() {
   const [symptom, setSymptom] = useState(starterText);
-  const [deviceInfo, setDeviceInfo] = useState('HP EliteBook 840 G7');
+  const [deviceInfo, setDeviceInfo] = useState('');
+  const [deviceAge, setDeviceAge] = useState<'new' | '1-2' | '3-4' | '5+'>('3-4');
+  const [deviceCondition, setDeviceCondition] = useState<'excellent' | 'good' | 'fair'>('good');
   const [photoName, setPhotoName] = useState('');
+  const [ocrStatus, setOcrStatus] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [verdict, setVerdict] = useState<Verdict | null>(null);
 
@@ -28,7 +33,12 @@ export default function Home() {
       const response = await fetch('/api/diagnose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symptom, deviceName: deviceInfo.trim() || photoName }),
+        body: JSON.stringify({
+          symptom,
+          deviceName: deviceInfo.trim() || photoName,
+          deviceAge,
+          deviceCondition,
+        }),
       });
       const data = await response.json();
       setVerdict(data);
@@ -38,7 +48,7 @@ export default function Home() {
         issue: symptom,
         problemSummary: 'Likely a display path fault or another common replaceable hardware component issue.',
         repairCost: 120,
-        depreciatedValue: 450,
+        depreciatedValue: estimateDepreciatedValue(deviceInfo.trim() || photoName, deviceAge, deviceCondition),
         recommendation: 'REPAIR',
         reasoning: 'Using the MVP heuristic model, this is likely worth repairing.',
       });
@@ -126,15 +136,6 @@ export default function Home() {
             <h2 className="text-4xl font-semibold leading-tight text-slate-100 sm:text-5xl">Run a real diagnostic</h2>
           </div>
 
-          <div className="grid grid-cols-2 border-b border-slate-700/80 text-sm font-semibold uppercase tracking-[0.18em] text-slate-500 md:grid-cols-4">
-            <button type="button" className="border-r border-slate-700/80 border-b-2 border-emerald-300 px-4 py-4 text-emerald-300 md:border-b-0">
-              01 • Describe
-            </button>
-            <button type="button" className="border-r border-slate-700/80 px-4 py-4">02 • Identify</button>
-            <button type="button" className="border-r border-slate-700/80 px-4 py-4">03 • Diagnose</button>
-            <button type="button" className="px-4 py-4">04 • Verdict</button>
-          </div>
-
           <div className="space-y-8 px-6 py-8 sm:px-8">
             <div className="space-y-3">
               <p className="text-sm font-semibold uppercase tracking-[0.2em] text-emerald-300">Step 01</p>
@@ -158,6 +159,12 @@ export default function Home() {
                 "Battery won't hold a charge",
                 'Loud grinding fan noise',
                 'Spilled liquid on it',
+                'Touchpad stopped responding',
+                'Ports stopped charging',
+                'Laptop overheats after a few minutes',
+                'Wi-Fi disconnects constantly',
+                'Keyboard is missing letters',
+                'The screen flickers randomly',
               ].map((preset) => (
                 <button
                   key={preset}
@@ -183,6 +190,33 @@ export default function Home() {
                 className="w-full rounded-none border border-slate-700 bg-slate-900/80 px-4 py-4 text-base text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-emerald-300"
                 placeholder="e.g. HP EliteBook 840 G7"
               />
+              <div className="grid gap-4 md:grid-cols-2">
+                <label className="space-y-2 text-lg text-slate-300">
+                  <span>Device age</span>
+                  <select
+                    value={deviceAge}
+                    onChange={(event) => setDeviceAge(event.target.value as 'new' | '1-2' | '3-4' | '5+')}
+                    className="w-full rounded-none border border-slate-700 bg-slate-900/80 px-4 py-3 text-base text-slate-100 outline-none transition focus:border-emerald-300"
+                  >
+                    <option value="new">New</option>
+                    <option value="1-2">1–2 years</option>
+                    <option value="3-4">3–4 years</option>
+                    <option value="5+">5+ years</option>
+                  </select>
+                </label>
+                <label className="space-y-2 text-lg text-slate-300">
+                  <span>Condition</span>
+                  <select
+                    value={deviceCondition}
+                    onChange={(event) => setDeviceCondition(event.target.value as 'excellent' | 'good' | 'fair')}
+                    className="w-full rounded-none border border-slate-700 bg-slate-900/80 px-4 py-3 text-base text-slate-100 outline-none transition focus:border-emerald-300"
+                  >
+                    <option value="excellent">Excellent</option>
+                    <option value="good">Good</option>
+                    <option value="fair">Fair</option>
+                  </select>
+                </label>
+              </div>
               <label className="text-lg text-slate-300" htmlFor="device-photo">
                 Or snap/upload a photo of your device label
               </label>
@@ -192,22 +226,45 @@ export default function Home() {
                 accept="image/*"
                 capture="environment"
                 className="w-full rounded-none border border-dashed border-slate-600 bg-slate-950/70 px-4 py-4 text-base text-slate-300"
-                onChange={(event) => {
+                onChange={async (event) => {
                   const file = event.target.files?.[0];
-                  setPhotoName(file?.name ?? '');
+                  if (!file) {
+                    setPhotoName('');
+                    setOcrStatus('');
+                    return;
+                  }
+
+                  setPhotoName(file.name);
+                  setOcrStatus('Reading the sticker image...');
+
+                  try {
+                    const worker = await createWorker('eng');
+                    const result = await worker.recognize(file);
+                    await worker.terminate();
+
+                    const extracted = extractDeviceLabelFromText(result.data.text);
+                    if (extracted) {
+                      setDeviceInfo(extracted);
+                      setOcrStatus(`Detected model: ${extracted}`);
+                    } else {
+                      setOcrStatus('No recognizable model text was found in the image.');
+                    }
+                  } catch (error) {
+                    setOcrStatus('The image could not be processed.');
+                  }
                 }}
               />
               <p className="text-sm text-slate-500">Using model: {deviceInfo.trim() || 'Not provided yet'}</p>
               {photoName ? <p className="text-sm text-slate-500">Photo selected: {photoName}</p> : null}
+              {ocrStatus ? <p className="text-sm text-emerald-300">{ocrStatus}</p> : null}
             </div>
 
             <div className="flex items-center justify-between border-t border-slate-700/80 pt-6">
-              <p className="text-sm font-semibold tracking-[0.25em] text-slate-500">01 / 04</p>
               <button
                 onClick={handleAnalyze}
                 className="rounded-none bg-emerald-300 px-8 py-4 text-lg font-semibold text-slate-950 transition hover:bg-emerald-200"
               >
-                {isAnalyzing ? 'Analyzing...' : 'Continue ->'}
+                {isAnalyzing ? 'Analyzing...' : 'Run Diagnostic'}
               </button>
             </div>
           </div>

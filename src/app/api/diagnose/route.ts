@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { estimateDepreciatedValue, type DeviceAge, type DeviceCondition } from '@/lib/device';
 import { connectDb } from '@/lib/db';
 
 async function getAzureDiagnosis(symptom: string, deviceName: string) {
@@ -48,7 +49,9 @@ async function getAzureDiagnosis(symptom: string, deviceName: string) {
 }
 
 export async function POST(request: NextRequest) {
-  const { symptom, deviceName } = await request.json();
+  const { symptom, deviceName, deviceAge, deviceCondition } = await request.json();
+  const normalizedAge = (deviceAge || '3-4') as DeviceAge;
+  const normalizedCondition = (deviceCondition || 'good') as DeviceCondition;
 
   const azureResult = await getAzureDiagnosis(String(symptom || ''), String(deviceName || ''));
   if (azureResult) {
@@ -59,7 +62,7 @@ export async function POST(request: NextRequest) {
         azureResult.problemSummary ||
         'Likely a component-level hardware failure based on the provided symptom pattern.',
       repairCost: Number(azureResult.repairCost ?? 140),
-      depreciatedValue: Number(azureResult.depreciatedValue ?? 320),
+      depreciatedValue: Number(azureResult.depreciatedValue ?? estimateDepreciatedValue(String(deviceName || ''), normalizedAge, normalizedCondition)),
       recommendation: azureResult.recommendation === 'REPLACE' ? 'REPLACE' : 'REPAIR',
       reasoning: azureResult.reasoning || 'Azure OpenAI provided the verdict.',
     });
@@ -69,21 +72,21 @@ export async function POST(request: NextRequest) {
   const lowerDevice = String(deviceName || '').toLowerCase();
 
   let repairCost = 140;
-  let depreciatedValue = 320;
+  let depreciatedValue = estimateDepreciatedValue(String(deviceName || ''), normalizedAge, normalizedCondition);
   let recommendation: 'REPAIR' | 'REPLACE' = 'REPAIR';
   let problemSummary = 'Likely a standard wear-and-tear hardware issue, not total device failure.';
   let reasoning = 'The issue appears to be a routine component failure that is still cost-effective to repair.';
 
   if (lowerSymptom.includes('screen') || lowerSymptom.includes('black')) {
     repairCost = 120;
-    depreciatedValue = 450;
+    depreciatedValue = Math.max(120, Math.round(depreciatedValue * 1.05));
     problemSummary = 'Likely display path failure, usually an LCD cable, panel, or backlight-related component.';
     reasoning = 'A display-related fault is commonly a cable or panel issue. The repair cost is modest relative to the device value.';
   }
 
   if (lowerSymptom.includes('battery') || lowerDevice.includes('xps')) {
     repairCost = 180;
-    depreciatedValue = 280;
+    depreciatedValue = Math.max(100, Math.round(depreciatedValue * 0.95));
     recommendation = 'REPLACE';
     problemSummary = 'Likely battery cell degradation with reduced charge retention on an aging device.';
     reasoning = 'Battery replacement on an older device can be close to the remaining value, so replacement is the stronger financial choice.';
@@ -91,7 +94,7 @@ export async function POST(request: NextRequest) {
 
   if (lowerSymptom.includes('fan') || lowerSymptom.includes('grinding')) {
     repairCost = 90;
-    depreciatedValue = 300;
+    depreciatedValue = Math.max(110, Math.round(depreciatedValue * 0.98));
     problemSummary = 'Likely cooling fan bearing wear, causing grinding noise and airflow inefficiency.';
     reasoning = 'A fan issue is usually affordable and typically worth fixing before the device becomes unusable.';
   }
